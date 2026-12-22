@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seat View — Tokyo Dome, Sapporo Dome &amp; Generic Arena</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:760px;padding:14px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#10131a;color:#f2f4f8}
+h1{font-size:20px;margin:0 0 2px}header p{margin:0 0 12px;color:#aeb6c4;font-size:12px}
+#view{width:100%;height:auto;display:block;border-radius:12px;background:#171c28;touch-action:none;cursor:grab}
+#seatLabel{margin:10px 0;font-weight:600;font-size:14px}
+form{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+label{font-size:12px;color:#aeb6c4;display:flex;flex-direction:column;gap:4px}
+input,select{width:100%;padding:9px;border-radius:8px;border:1px solid #394153;background:#1b212f;color:#fff;font-size:15px}
+input{text-transform:uppercase}
+button{grid-column:1/-1;padding:11px;border:0;border-radius:9px;background:#ffd23f;color:#171717;font-weight:700;font-size:15px;cursor:pointer}
+#message{min-height:20px;color:#ff9d9d;font-size:13px;margin:8px 0 0}
+.controls{display:flex;align-items:center;gap:14px;margin-top:6px}
+.controls button{flex:0 0 auto;padding:8px 12px;background:#2a3245;color:#fff;font-size:13px}
+.zoom{flex:1;flex-direction:row;align-items:center;gap:8px}.zoom input{padding:0}
+.hint,.privacy{color:#8d96a8;font-size:12px;line-height:1.45}
+.venue{margin-bottom:10px}
+</style></head><body>
+<header><h1>Seat View</h1><p id="venueNote"></p></header>
+<label class="venue">Venue
+<select id="venue">
+<option value="tokyo">Tokyo Dome (東京ドーム)</option>
+<option value="sapporo">Daiwa House Premist Dome, Sapporo (札幌ドーム)</option>
+<option value="generic">Generic Arena</option>
+</select></label>
+<canvas id="view" width="720" height="540" aria-label="3D seat view"></canvas>
+<div id="seatLabel">Overview — enter a seat below</div>
+<form id="seatForm" novalidate>
+<label><span id="f1label">Block</span><input id="f1" placeholder="A12" autocomplete="off"></label>
+<label><span id="f2label">Row</span><input id="f2" placeholder="15" autocomplete="off"></label>
+<label><span id="f3label">Seat</span><input id="f3" inputmode="numeric" placeholder="10" autocomplete="off"></label>
+<button type="submit">Fly to seat</button></form>
+<p id="message" role="alert"></p>
+<div class="controls"><button id="overview" type="button">Overview</button>
+<label class="zoom">Zoom <input id="zoom" type="range" min="1" max="8" step="0.1" value="1"></label></div>
+<p class="hint" id="hint"></p>
+<p class="privacy">Approximate modelled view, not a survey or official seating chart. Stage/arena layout varies by event. Seat entry is manual. This page does not check availability or book tickets.</p>
+<script>
+"use strict";
+const canvas=document.getElementById("view"),ctx=canvas.getContext("2d");
+const label=document.getElementById("seatLabel"),message=document.getElementById("message"),zoomInput=document.getElementById("zoom");
+const venueSel=document.getElementById("venue");
+
+// Venue models. Angles: stage at west (-x). Sections generated per tier.
+const VENUES={
+ generic:{name:"Generic Arena",note:"Generic arena prototype — not a model of a specific venue.",
+  fields:["Section","Row","Seat"],placeholders:["101–124","A–T","1–30"],
+  hint:"Try section 112, row F, seat 14. In seat view, drag to look around.",
+  scale:1,stageX:-42,overview:{x:0,y:-105,z:95,yaw:Math.PI/2,pitch:-0.72},
+  tiers:[{prefix:"",from:101,to:124,rows:[1,20],r:34,dr:1.55,z:4,dz:1.05,arc:[0,Math.PI*2],seats:30,rowLetters:true}]},
+ tokyo:{name:"Tokyo Dome",note:"Tokyo Dome concert model (approximate): A=1F front rows 1–26, B=1F rear 27–47, C=balcony, D=2F front 1–10, E=2F rear 11–33, F=outfield. Stage at outfield end.",
+  fields:["Block","Row","Seat"],placeholders:["A12 / D26","15","10"],
+  hint:"Try block A12 row 15, or D26 row 5 (2F), or E20 row 25 (upper rear). Drag to look around; zoom simulates phone/binoculars.",
+  scale:2.2,stageX:-95,overview:{x:10,y:-230,z:190,yaw:Math.PI/2,pitch:-0.68},
+  // arc excludes stage sector at west; block 01 starts stage-right, clockwise
+  tiers:[
+   {prefix:"A",from:1,to:49,rows:[1,26],r:62,dr:1.15,z:3,dz:0.62,arc:[-2.35,2.35],seats:24},
+   {prefix:"B",from:2,to:48,rows:[27,47],r:92,dr:1.15,z:19,dz:0.62,arc:[-2.35,2.35],seats:24},
+   {prefix:"C",from:1,to:40,rows:[1,6],r:98,dr:1.4,z:30,dz:0.8,arc:[-2.1,2.1],seats:20},
+   {prefix:"D",from:1,to:51,rows:[1,10],r:88,dr:1.5,z:42,dz:1.25,arc:[-2.45,2.45],seats:24},
+   {prefix:"E",from:6,to:46,rows:[11,33],r:103,dr:1.5,z:55,dz:1.25,arc:[-2.45,2.45],seats:24},
+   {prefix:"F",from:1,to:20,rows:[1,20],r:58,dr:1.2,z:3,dz:0.7,arc:[2.5,Math.PI*2-2.5],seats:24}
+  ]},
+ sapporo:{name:"Sapporo Dome",note:"Daiwa House Premist Dome (Sapporo Dome) concert model (approximate). Ticket = aisle (通路 1–118) + row (列 1–76; rows 44+ are 2F). Aisle 47 is behind home plate facing the outfield stage; aisles 91–118 are outfield/behind stage.",
+  fields:["Aisle 通路","Row 列","Seat"],placeholders:["47","30","10"],
+  hint:"Try aisle 47 row 30 (front-on), aisle 30 row 15 (1F side), or aisle 47 row 70 (2F rear, far). Drag to look around; zoom simulates phone/binoculars.",
+  scale:2.4,stageX:-105,overview:{x:10,y:-250,z:205,yaw:Math.PI/2,pitch:-0.68},
+  tiers:[{prefix:"",from:1,to:118,rows:[1,76],r:58,dr:0.85,z:2,dz:0.72,arc:[0,Math.PI*2],offset:-Math.PI*2*(46.5/118),seats:20}]}
+
+};
+let V=VENUES.tokyo,sections=[],cam={...V.overview},mode="overview",selected=null;
+function buildSections(){
+ sections=[];
+ for(const t of V.tiers){
+  const n=t.to-t.from+1;
+  for(let i=0;i<n;i++){
+   // angle measured from east (+x, behind home plate) sweeping both sides toward stage
+   let a;
+   if(t.prefix==="F"){ // outfield wrap near stage (west)
+     const span=(Math.PI*2)-5.0; a=Math.PI-span/2+(i+0.5)/n*span;
+   }else{
+     a=(t.offset||0)+t.arc[0]+(i+0.5)/n*(t.arc[1]-t.arc[0]);
+   }
+   sections.push({tier:t,num:t.from+i,id:t.prefix+(t.prefix?String(t.from+i).padStart(2,"0"):t.from+i),angle:a,
+     span:Math.abs(t.arc[1]-t.arc[0])/n});
+  }
+ }
+}
+function ringPoint(a,r,z){return{x:Math.cos(a)*r*1.18,y:Math.sin(a)*r,z};}
+function seatPos(sec,row,seat){
+ const t=sec.tier,rowIdx=row-t.rows[0];
+ const a=sec.angle+(seat-0.5)/t.seats*sec.span-sec.span/2;
+ const r=t.r+rowIdx*t.dr;
+ const p=ringPoint(a,r,t.z+rowIdx*t.dz);
+ p.angle=a;return p;
+}
+function project(p,c){
+ let dx=p.x-c.x,dy=p.y-c.y,dz=p.z-c.z;
+ const cy=Math.cos(-c.yaw),sy=Math.sin(-c.yaw);
+ const forward=dx*cy-dy*sy,x1=dx*sy+dy*cy;
+ const cp=Math.cos(c.pitch),sp=Math.sin(c.pitch);
+ const y2=forward*cp+dz*sp,z2=dz*cp-forward*sp;
+ if(y2<0.5)return null;
+ const f=360*(mode==="seat"?Number(zoomInput.value):1)/V.scale* (V===VENUES.generic?1:1.55);
+ return{x:canvas.width/2+x1/y2*f,y:canvas.height/2-z2/y2*f,d:y2};
+}
+function poly(pts,fill){
+ const q=pts.map(p=>project(p,cam));if(q.some(p=>!p))return;
+ ctx.beginPath();q.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();
+ ctx.fillStyle=fill;ctx.fill();ctx.strokeStyle="rgba(10,14,22,.35)";ctx.stroke();
+}
+function draw(){
+ ctx.fillStyle="#111827";ctx.fillRect(0,0,canvas.width,canvas.height);
+ const polys=[],S=V.scale;
+ // Segmented floor (small quads clip correctly near camera; one big polygon glitched)
+ const FR=(V===VENUES.generic?33:60);
+ for(let i=0;i<48;i++){
+  const a0=i/48*Math.PI*2,a1=(i+1)/48*Math.PI*2;
+  for(let ring=0;ring<4;ring++){
+   const r0=FR*ring/4,r1=FR*(ring+1)/4;
+   const mid=ringPoint((a0+a1)/2,(r0+r1)/2,0);
+   polys.push({pts:[ringPoint(a0,r0,0),ringPoint(a1,r0,0),ringPoint(a1,r1,0),ringPoint(a0,r1,0)],
+     fill:ring%2?"#26344c":"#22304a",d:Math.hypot(mid.x-cam.x,mid.y-cam.y,mid.z-cam.z)+400});
+  }
+ }
+ // Arena floor seating blocks (flat, between stage and stands)
+ for(let bx=0;bx<6;bx++)for(let by=0;by<4;by++){
+  const x0=V.stageX+16*S+bx*11*S,x1=x0+9*S,y0=-22*S+by*11*S,y1=y0+9*S;
+  if(x0>FR*1.1)continue;
+  const mid={x:(x0+x1)/2,y:(y0+y1)/2,z:0};
+  polys.push({pts:[{x:x0,y:y0,z:0.3},{x:x1,y:y0,z:0.3},{x:x1,y:y1,z:0.3},{x:x0,y:y1,z:0.3}],
+    fill:(bx+by)%2?"#2e3d5c":"#2a3854",d:Math.hypot(mid.x-cam.x,mid.y-cam.y,mid.z-cam.z)+300});
+ }
+ const sx=V.stageX;
+ // Segmented stage deck + screen so near-plane clipping cannot erase them
+ for(let i=0;i<8;i++){
+  const y0=-20*S+i*5*S,y1=y0+5*S;
+  polys.push({pts:[{x:sx-14*S,y:y0,z:0},{x:sx+10*S,y:y0,z:0},{x:sx+10*S,y:y1,z:0},{x:sx-14*S,y:y1,z:0}],fill:"#3b2d4d",d:Math.hypot(sx-cam.x,(y0+y1)/2-cam.y)+200});
+  polys.push({pts:[{x:sx-14*S,y:y0,z:2},{x:sx-14*S,y:y1,z:2},{x:sx-14*S,y:y1,z:26*S},{x:sx-14*S,y:y0,z:26*S}],fill:"#7c3aed",d:Math.hypot(sx-cam.x,(y0+y1)/2-cam.y)+210});
+ }
+ for(let i=0;i<6;i++){
+  const y0=-13*S+i*(26*S/6),y1=y0+26*S/6;
+  polys.push({pts:[{x:sx-13.8*S,y:y0,z:8*S},{x:sx-13.8*S,y:y1,z:8*S},{x:sx-13.8*S,y:y1,z:22*S},{x:sx-13.8*S,y:y0,z:22*S}],fill:i%2?"#f472b6":"#ec4899",d:Math.hypot(sx-cam.x,(y0+y1)/2-cam.y)+205});
+ }
+ for(const sec of sections){
+  const t=sec.tier,bands=3,rows=t.rows[1]-t.rows[0]+1;
+  for(let b=0;b<bands;b++){
+   const r0=t.r+b*rows/bands*t.dr,r1=t.r+(b+1)*rows/bands*t.dr;
+   const z0=t.z+b*rows/bands*t.dz,z1=t.z+(b+1)*rows/bands*t.dz;
+   const a0=sec.angle-sec.span/2,a1=sec.angle+sec.span/2;
+   const mid=ringPoint(sec.angle,(r0+r1)/2,(z0+z1)/2);
+   const dist=Math.hypot(mid.x-cam.x,mid.y-cam.y,mid.z-cam.z);
+   const isSel=selected&&selected.sec===sec;
+   const base={A:52,B:44,C:70,D:60,E:48,F:40,"":44}[t.prefix]||44;
+   const shade=base+b*8;
+   polys.push({pts:[ringPoint(a0,r0,z0),ringPoint(a1,r0,z0),ringPoint(a1,r1,z1),ringPoint(a0,r1,z1)],
+     fill:isSel?"#ffd23f":`rgb(${shade},${shade+26},${shade+52})`,d:dist});
+  }
+ }
+ polys.sort((a,b)=>b.d-a.d).forEach(p=>poly(p.pts,p.fill));
+ if(mode==="seat"){
+  ctx.fillStyle="rgba(255,255,255,.5)";
+  for(let i=0;i<700;i++){
+   const sec=sections[(i*37)%sections.length];if(!sec)break;
+   const row=sec.tier.rows[0]+(i*13)%(sec.tier.rows[1]-sec.tier.rows[0]+1);
+   const p=project(seatPos(sec,row,1+(i*7)%20),cam);
+   if(p&&p.d>6)ctx.fillRect(p.x,p.y,2,2);
+  }
+ }
+ if(selected&&mode==="overview"){
+  const p=project(seatPos(selected.sec,selected.row,selected.seat),cam);
+  if(p){ctx.fillStyle="#ff5470";ctx.beginPath();ctx.arc(p.x,p.y,7,0,Math.PI*2);ctx.fill();
+   ctx.strokeStyle="#fff";ctx.lineWidth=2;ctx.stroke();}
+ }
+}
+let flightVersion=0;
+function animateTo(target,done){
+ const version=++flightVersion;
+ const from={...cam},start=performance.now(),dur=1400;
+ (function frame(now){
+  if(version!==flightVersion)return;
+  let t=Math.min(1,(now-start)/dur);t=t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+  for(const k of["x","y","z","yaw","pitch"]){let d=target[k]-from[k];
+   if(k==="yaw")d=Math.atan2(Math.sin(d),Math.cos(d));cam[k]=from[k]+d*t;}
+  draw();if(t<1)requestAnimationFrame(frame);else if(done)done();
+ })(start);
+}
+function parseInput(){
+ const a=document.getElementById("f1").value.trim().toUpperCase();
+ const b=document.getElementById("f2").value.trim().toUpperCase();
+ const seat=Number(document.getElementById("f3").value.trim());
+ if(!a||!b||!document.getElementById("f3").value.trim())return{error:"Please fill in all three fields."};
+ if(!Number.isInteger(seat)||seat<1||seat>60)return{error:"Seat must be a number from 1 to 60."};
+ if(V===VENUES.generic){
+  const section=Number(a);
+  if(!Number.isInteger(section)||section<101||section>124)return{error:"Section must be 101 to 124."};
+  if(!/^[A-T]$/.test(b))return{error:"Row must be a letter A to T."};
+  const sec=sections.find(s=>s.num===section);
+  if(seat>sec.tier.seats)return{error:`Seat must be 1 to ${sec.tier.seats} in this model.`};
+  return{sec,row:b.charCodeAt(0)-64,seat,rowLabel:b};
+ }
+ if(V===VENUES.sapporo){
+  const aisle=Number(a),row=Number(b);
+  if(!Number.isInteger(aisle)||aisle<1||aisle>118)return{error:"Aisle (通路) must be 1 to 118."};
+  if(!Number.isInteger(row)||row<1||row>76)return{error:"Row (列) must be 1 to 76 (44+ is 2F)."};
+  if(aisle>=91&&row<19)return{error:"Outfield aisles 91–118 start at row 19 in concert mode."};
+  const sec=sections.find(x=>x.num===aisle);
+  if(seat>sec.tier.seats)return{error:`Seat must be 1 to ${sec.tier.seats} in this model.`};
+  return{sec,row,seat,rowLabel:String(row)};
+ }
+ const m=a.match(/^([A-F])\s*0*(\d{1,2})$/);
+ if(!m)return{error:"Block must look like A12, B30, C10, D26, E20 or F5."};
+ const sec=sections.find(s=>s.tier.prefix===m[1]&&s.num===Number(m[2]));
+ if(!sec)return{error:`Block ${a} is outside the modelled ${m[1]} range.`};
+ const row=Number(b);
+ if(!Number.isInteger(row)||row<sec.tier.rows[0]||row>sec.tier.rows[1])
+  return{error:`${m[1]} blocks are rows ${sec.tier.rows[0]}–${sec.tier.rows[1]} in this model.`};
+ if(seat>sec.tier.seats)return{error:`Seat must be 1 to ${sec.tier.seats} in this model.`};
+ return{sec,row,seat,rowLabel:String(row)};
+}
+document.getElementById("seatForm").addEventListener("submit",e=>{
+ e.preventDefault();
+ const r=parseInput();
+ if(r.error){message.textContent=r.error;return;}
+ message.textContent="";selected=r;
+ const pos=seatPos(r.sec,r.row,r.seat);
+ const tx=V.stageX,ty=0;
+ const yaw=Math.atan2(ty-pos.y,tx-pos.x);
+ const pitch=Math.atan2(12*V.scale-(pos.z+1.2),Math.hypot(tx-pos.x,ty-pos.y));
+ const distM=Math.round(Math.hypot(tx-pos.x,ty-pos.y)/(V===VENUES.generic?1:1.35));
+ mode="seat";
+ label.textContent=`${V.name} · ${r.sec.id} · Row ${r.rowLabel} · Seat ${r.seat} — flying…`;
+ animateTo({x:pos.x,y:pos.y,z:pos.z+1.2,yaw,pitch},()=>{
+  label.textContent=`View from ${V.name} ${r.sec.id} · Row ${r.rowLabel} · Seat ${r.seat} — approx. ${distM} m from stage, ${(pos.z/ (V===VENUES.generic?1:1.35)).toFixed(0)} m up (modelled)`;
+ });
+});
+document.getElementById("overview").addEventListener("click",()=>{
+ mode="overview";
+ label.textContent=selected?`Overview — ${selected.sec.id} highlighted`:"Overview — enter a seat below";
+ animateTo({...V.overview});
+});
+function setVenue(key){
+ flightVersion++;
+ V=VENUES[key];selected=null;mode="overview";cam={...V.overview};buildSections();
+ document.getElementById("venueNote").textContent=V.note;
+ document.getElementById("hint").textContent=V.hint;
+ ["f1","f2","f3"].forEach((id,i)=>{
+  document.getElementById(id+"label").textContent=V.fields[i];
+  const el=document.getElementById(id);el.placeholder=V.placeholders[i];el.value="";
+ });
+ label.textContent="Overview — enter a seat below";message.textContent="";draw();
+}
+venueSel.addEventListener("change",()=>setVenue(venueSel.value));
+zoomInput.addEventListener("input",draw);
+let dragging=null;
+canvas.addEventListener("pointerdown",e=>dragging={x:e.clientX,y:e.clientY});
+canvas.addEventListener("pointermove",e=>{
+ if(!dragging||mode!=="seat")return;
+ cam.yaw-=(e.clientX-dragging.x)*0.005;
+ cam.pitch=Math.max(-1.1,Math.min(1.1,cam.pitch+(e.clientY-dragging.y)*0.004));
+ dragging={x:e.clientX,y:e.clientY};draw();
+});
+canvas.addEventListener("pointerup",()=>dragging=null);
+canvas.addEventListener("pointerleave",()=>dragging=null);
+
+setVenue("tokyo");
+</script></body></html>
